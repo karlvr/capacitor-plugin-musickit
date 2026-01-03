@@ -4,7 +4,7 @@ import MusicKit
 @available(iOS 16.0, *)
 class Convertor {
     static let baseUrl = "https://api.music.apple.com"
-    static let sSize = 200
+    static let sSize = 300
     static let mSize = 400
     static let lSize = 600
 
@@ -205,6 +205,132 @@ class Convertor {
         item optItem: Song?,
         size optSize: Int? = nil
     ) async -> [String: Any]? {
+        guard let song = optItem else {
+            return nil
+        }
+        return await toLibraryItem(item: song, size: optSize)
+    }
+    static func toLibraryItem(
+            item: Song,
+            size: Int? = nil
+        ) async -> [String: Any]? {
+            await buildDictionary(
+                id: item.id.rawValue,
+                type: "library-songs",
+                artwork: item.artwork,
+                size: size,
+                albumTitle: item.albumTitle,
+                artistName: item.artistName,
+                duration: item.duration,
+                title: item.title,
+                playParams: item.playParameters,
+                trackNumber: item.trackNumber,
+                extras: [
+                    "discNumber": item.discNumber,
+                    "genreNames": item.genreNames,
+                    "hasLyrics": item.hasLyrics,
+                    "releaseDate": formatISOString(item.releaseDate)
+                ]
+            )
+        }
+        
+        static func toLibraryItem(
+            item: MusicVideo,
+            size: Int? = nil
+        ) async -> [String: Any]? {
+            await buildDictionary(
+                id: item.id.rawValue,
+                type: "library-music-videos",
+                artwork: item.artwork,
+                size: size,
+                albumTitle: item.albumTitle,
+                artistName: item.artistName,
+                duration: item.duration,
+                title: item.title,
+                playParams: item.playParameters,
+                trackNumber: item.trackNumber,
+                extras: [
+                    "genreNames": item.genreNames,
+                    "releaseDate": formatISOString(item.releaseDate)
+                ]
+            )
+        }
+        
+        static func toLibraryItem(
+            item: Track,
+            size: Int? = nil
+        ) async -> [String: Any]? {
+            switch item {
+            case .song(let song):
+                return await toLibraryItem(item: song, size: size)
+            case .musicVideo(let mv):
+                return await toLibraryItem(item: mv, size: size)
+            @unknown default:
+                return nil
+            }
+        }
+        
+        // MARK: - Shared helper
+        
+        private static func buildDictionary(
+            id: String,
+            type: String,
+            artwork: Artwork?,
+            size: Int?,
+            albumTitle: String?,
+            artistName: String,
+            duration: TimeInterval?,
+            title: String,
+            playParams: PlayParameters?,
+            trackNumber: Int?,
+            extras: [String: Any?]
+        ) async -> [String: Any]? {
+            
+            var artworkUrl: String? = nil
+            if let size = size {
+                artworkUrl = await toBase64Image(artwork, size)
+            }
+            
+            var attributes: [String: Any?] = [
+                "albumName": albumTitle,
+                "artistName": artistName,
+                "artwork": ["url": artworkUrl],
+                "durationInMillis": Double(duration ?? 0) * 1000,
+                "name": title,
+                "playParams": toPlayParameters(playParams),
+                "trackNumber": trackNumber,
+            ]
+            
+            for (k, v) in extras {
+                attributes[k] = v
+            }
+            
+            return [
+                "id": id,
+                "type": type,
+                "attributes": attributes.compactMapValues { $0 }
+            ]
+        }
+
+    static func toLibraryPlaylists(
+        items: MusicItemCollection<Playlist>,
+        hasNext: Bool,
+        size: Int? = sSize
+    ) async -> [String: Any] {
+        var data: [[String: Any]?] = []
+        for item in items {
+            data.append(await toLibraryPlaylist(item: item, size: size))
+        }
+        return [
+            "data": data.compactMap { $0 },
+            "next": hasNext ? "hasNext" : nil,
+        ]
+    }
+
+    static func toLibraryPlaylist(
+        item optItem: Playlist?,
+        size optSize: Int? = nil
+    ) async -> [String: Any]? {
         guard let item = optItem else {
             return nil
         }
@@ -214,21 +340,34 @@ class Convertor {
             artworkUrl = await toBase64Image(item.artwork, size)
         }
 
+        // Convert tracks in parallel
+        let tracksArray: [[String: Any]] = await withTaskGroup(of: [String: Any]?.self) { group in
+            // Safely unwrap tracks, fallback to empty
+            for track in item.tracks ?? [] {
+                group.addTask {
+                    await toLibraryItem(item: track, size: optSize)
+                }
+            }
+
+            var results: [[String: Any]] = []
+            for await result in group {
+                if let dict = result {
+                    results.append(dict)
+                }
+            }
+            return results
+        }
+
         return [
             "id": item.id.rawValue,
-            "type": "library-songs",
+            "type": "library-playlists",
             "attributes": [
-                "albumName": item.albumTitle,
-                "artistName": item.artistName,
                 "artwork": ["url": artworkUrl],
-                "discNumber": item.discNumber,
-                "durationInMillis": Double(item.duration ?? 0) * 1000,
-                "genreNames": item.genreNames,
-                "hasLyrics": item.hasLyrics,
-                "name": item.title,
+                "name": item.name,
+                "description": item.description,
                 "playParams": toPlayParameters(item.playParameters),
-                "releaseDate": formatISOString(item.releaseDate),
-                "trackNumber": item.trackNumber,
+                "dateAdded": formatISOString(item.libraryAddedDate),
+                "tracks": tracksArray
             ],
         ]
     }
